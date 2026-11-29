@@ -18,7 +18,7 @@ with open(p,'wb') as f: plistlib.dump(d,f)
 PY
 SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 ARCH="$(uname -m)"
-xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -D SIMULATOR_TEST -O -target "$ARCH-apple-ios15.4-simulator" -sdk "$SDK" ios-wrapper/Main.swift -o "$SIM/Quinta" -framework UIKit -framework WebKit -framework Network -framework CryptoKit
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -D SIMULATOR_TEST -O -target "$ARCH-apple-ios15.4-simulator" -sdk "$SDK" ios-wrapper/Main.swift -o "$SIM/Quinta" -framework UIKit -framework WebKit -framework CryptoKit
 xcrun actool build/Assets.xcassets --compile "$SIM" --platform iphonesimulator --minimum-deployment-target 15.4 --target-device iphone --output-partial-info-plist build/sim-assets-info.plist
 codesign --force --sign - --timestamp=none "$SIM"
 xcrun simctl install "$UDID" "$SIM"
@@ -40,7 +40,7 @@ python3 - <<'PY'
 import json, pathlib
 for i in range(1,6):
     d=json.loads(pathlib.Path(f'build/qa/launch-{i}.json').read_text())
-    assert d['storage'] and d['idb'] and d['stable'] and all(x.get('inside') for x in d['bounds']),d
-    if i>1: assert d['previous'] and d['previousIDB'],d
-print('PASS: 5 cold simulator launches, stable geometry and persistent localStorage/IndexedDB')
+    assert d['storage'] and d['audioStore'] and d['stable'] and all(x.get('inside') for x in d['bounds']),d
+    if i>1: assert d['previous'] and d['previousAudio'],d
+print('PASS: 5 cold simulator launches, stable geometry and persistent preferences and native audio storage')
 PY

@@ -20,6 +20,7 @@ jobs:
           if-no-files-found: error
       - name: Test iOS Simulator and persistent storage
         continue-on-error: true
+        timeout-minutes: 6
         run: bash ios-wrapper/simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()

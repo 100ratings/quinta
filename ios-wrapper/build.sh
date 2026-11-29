@@ -22,7 +22,10 @@ html=(src/'index.html').read_text()
 for f in ['app.js','audioPack.js','styles.css']: assert f'{f}?v={v}' in html
 for needle in ['if(requestedVersion!==remoteVersion)updateApp();','function updateApp() {','window.location.replace(url.href);']:
     assert (src/'app.js').read_text().count(needle)==1,needle
-d={'CFBundleDevelopmentRegion':'pt_BR','CFBundleDisplayName':'QUINTA','CFBundleExecutable':'Quinta','CFBundleIdentifier':'com.demianmax.quinta','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'QUINTA','CFBundlePackageType':'APPL','CFBundleShortVersionString':v,'CFBundleVersion':v,'CFBundleSupportedPlatforms':['iPhoneOS'],'LSRequiresIPhoneOS':True,'MinimumOSVersion':'15.4','UIDeviceFamily':[1],'UIRequiredDeviceCapabilities':['arm64'],'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'UIViewControllerBasedStatusBarAppearance':True,'UILaunchScreen':{'UIColorName':'LaunchBackground'},'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60'],'UIPrerenderedIcon':False}},'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True,'NSExceptionDomains':{'127.0.0.1':{'NSExceptionAllowsInsecureHTTPLoads':True}}}} 
+audio=(src/'audioPack.js').read_text()
+for needle in ['const db=await openDatabase();\n      try {','const clips=unzipMp3(buffer);','async function clear() {\n    const db=await openDatabase();']:
+    assert audio.count(needle)==1,needle
+d={'CFBundleDevelopmentRegion':'pt_BR','CFBundleDisplayName':'QUINTA','CFBundleExecutable':'Quinta','CFBundleIdentifier':'com.demianmax.quinta','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'QUINTA','CFBundlePackageType':'APPL','CFBundleShortVersionString':v,'CFBundleVersion':'2.2.11','CFBundleSupportedPlatforms':['iPhoneOS'],'LSRequiresIPhoneOS':True,'MinimumOSVersion':'15.4','UIDeviceFamily':[1],'UIRequiredDeviceCapabilities':['arm64'],'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'UIViewControllerBasedStatusBarAppearance':True,'UILaunchScreen':{'UIColorName':'LaunchBackground'},'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60'],'UIPrerenderedIcon':False}}} 
 with (app/'Info.plist').open('wb') as f:plistlib.dump(d,f)
 PY
 cp ios-wrapper/NativeBridge.js "$APP/"
@@ -40,7 +43,7 @@ sips -z 180 180 quinta2/icon-512.png --out "$APP/AppIcon60x60@3x.png"
 node --check ios-wrapper/NativeBridge.js
 node --check quinta2/app.js
 node --check quinta2/audioPack.js
-xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-ios15.4 -sdk "$SDK" ios-wrapper/Main.swift -o "$APP/Quinta" -framework UIKit -framework WebKit -framework Network -framework CryptoKit
+xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-ios15.4 -sdk "$SDK" ios-wrapper/Main.swift -o "$APP/Quinta" -framework UIKit -framework WebKit -framework CryptoKit
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"
 file "$APP/Quinta"

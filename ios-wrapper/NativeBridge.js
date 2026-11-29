@@ -4,6 +4,27 @@ const handler=window.webkit.messageHandlers.quinta;
 const ask=(op,extra={})=>handler.postMessage({op,...extra});
 window.__quintaNative=true;
 window.__quintaInteracted=false;
+const keys=new Set(["quinta2_settings_v1","quinta2_last_number_v1"]);
+const saved=window.__quintaSaved||{};
+function save(key,value){if(keys.has(String(key)))ask("save",{key:String(key),value}).catch(()=>{});}
+try{
+ const storage=window.localStorage;
+ const set=Storage.prototype.setItem,remove=Storage.prototype.removeItem,clear=Storage.prototype.clear;
+ for(const key of keys){
+  if(typeof saved[key]==="string")set.call(storage,key,saved[key]);
+  else {const value=storage.getItem(key);if(value!==null)save(key,value);}
+ }
+ Storage.prototype.setItem=function(key,value){const result=set.call(this,key,value);if(this===storage)save(key,String(value));return result;};
+ Storage.prototype.removeItem=function(key){const result=remove.call(this,key);if(this===storage)save(key,null);return result;};
+ Storage.prototype.clear=function(){const result=clear.call(this);if(this===storage)for(const key of keys)save(key,null);return result;};
+}catch(_){
+ const data=Object.assign(Object.create(null),saved);
+ const storage={getItem:k=>Object.prototype.hasOwnProperty.call(data,k)?data[k]:null,
+  setItem(k,v){data[k]=String(v);save(k,data[k]);},removeItem(k){delete data[k];save(k,null);},
+  clear(){for(const k of Object.keys(data)){delete data[k];save(k,null);}},
+  key:i=>Object.keys(data)[i]??null,get length(){return Object.keys(data).length;}};
+ try{Object.defineProperty(window,"localStorage",{value:storage,configurable:true});}catch(_){}
+}
 for(const event of ["pointerdown","touchstart","keydown","click","input","change"]){
  document.addEventListener(event,e=>{if(e.isTrusted)window.__quintaInteracted=true;},{capture:true,passive:true});
 }
@@ -53,7 +74,7 @@ const originalFetch=window.fetch.bind(window);
 window.fetch=async function(input,init){
  const u=new URL(typeof input==="string"?input:(input.url||input.href),location.href);
  const method=(init?.method||input?.method||"GET").toUpperCase();
- if(method==="GET"&&u.origin===location.origin&&u.pathname==="/version.json"){
+ if(method==="GET"&&u.protocol==="file:"&&u.pathname===new URL("version.json",location.href).pathname){
   const v=await ask("version");
   return new Response(JSON.stringify(v),{status:200,headers:{"Content-Type":"application/json"}});
  }
@@ -65,5 +86,32 @@ window.__quintaUpdate=async function(version,auto){
  if(auto&&window.__quintaInteracted)return "deferred";
  const r=await ask("activate",{version,auto});
  return r.activated?"activated":"deferred";
+};
+function decode(base64){return Uint8Array.from(atob(base64),c=>c.charCodeAt(0));}
+async function encode(blob){
+ const bytes=new Uint8Array(await blob.arrayBuffer());
+ let binary="";
+ for(let i=0;i<bytes.length;i+=0x6000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x6000));
+ return btoa(binary);
+}
+async function pool(items,action){
+ const queue=[...items],result=[];
+ async function worker(){while(queue.length){const item=queue.shift();result.push(await action(item));}}
+ await Promise.all(Array.from({length:Math.min(6,queue.length)},worker));
+ return result;
+}
+let audioBusy=false;
+window.__quintaAudio={
+ async load(){const {names}=await ask("audioList");return pool(names,async name=>{const {data}=await ask("audioRead",{name});return {name,blob:new Blob([decode(data)],{type:"audio/mpeg"})};});},
+ async save(clips){
+  if(audioBusy)throw Error("Audio import busy");audioBusy=true;
+  try{
+   await ask("audioBegin",{names:clips.map(c=>c.name)});
+   // Serial writes avoid a partial import and native message ordering races.
+   for(const clip of clips)await ask("audioPut",{name:clip.name,data:await encode(clip.blob)});
+   await ask("audioCommit");
+  }catch(e){await ask("audioAbort").catch(()=>{});throw e;}finally{audioBusy=false;}
+ },
+ async clear(){if(audioBusy)throw Error("Audio import busy");await ask("audioClear");}
 };
 })();

@@ -1,10 +1,7 @@
 import UIKit
 import WebKit
-import Network
 import CryptoKit
 
-private let port:UInt16 = 28361
-private let base = "http://127.0.0.1:\(port)"
 private let github = "https://api.github.com/repos/100ratings/quinta/"
 private let raw = "https://raw.githubusercontent.com/100ratings/quinta/"
 private let pages = "https://100ratings.github.io/quinta/quinta2/"
@@ -12,6 +9,7 @@ private let background = UIColor(red:10/255,green:11/255,blue:13/255,alpha:1)
 private let essential = ["index.html","app.js","audioPack.js","styles.css","version.json","site.webmanifest","apple-touch-icon.png","icon-192.png","icon-512.png","favicon-16x16.png","favicon-32x32.png"]
 private let extensions = Set(["html","js","css","json","webmanifest","png","jpg","jpeg","webp","svg","ico","woff","woff2","mp3","wav","ogg","m4a","txt"])
 private let fm = FileManager.default
+private let preferenceKey="quinta.native.preferences.v2"
 
 private enum AppError:Error {case invalid, network, storage, incompatible, interrupted}
 private func validVersion(_ s:String)->Bool {s.range(of:"^[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}$",options:.regularExpression) != nil}
@@ -62,6 +60,32 @@ private func nativeCSS(_ input:String)->String {
     }
     return s
 }
+private func nativeAudioJS(_ input:String)throws->String {
+    var s=try uniqueReplace(input,"const db=await openDatabase();\n      try {", """
+    if(window.__quintaAudio){
+          const entries=await window.__quintaAudio.load();
+          useClips(entries);initialized=true;return urls.size;
+        }
+        const db=await openDatabase();
+        try {
+    """)
+    s=try uniqueReplace(s,"const clips=unzipMp3(buffer);", """
+    const clips=unzipMp3(buffer);
+        if(window.__quintaAudio){
+          await window.__quintaAudio.save(clips);
+          useClips(clips);initialized=true;return clips.length;
+        }
+    """)
+    s=try uniqueReplace(s,"async function clear() {\n    const db=await openDatabase();", """
+    async function clear() {
+        if(window.__quintaAudio){
+          await window.__quintaAudio.clear();
+          decodeGeneration++;stop();releaseUrls();clipBlobs.clear();decoded.clear();trims.clear();initialized=true;return;
+        }
+        const db=await openDatabase();
+    """)
+    return s
+}
 private func validateRelease(_ root:URL,version:String)throws {
     guard validVersion(version),readVersion(root)==version else{throw AppError.invalid}
     for f in essential {
@@ -72,6 +96,7 @@ private func validateRelease(_ root:URL,version:String)throws {
     let j=try String(contentsOf:root.appendingPathComponent("app.js"),encoding:.utf8)
     guard h.contains("</html>"),h.contains("app.js?v=\(version)"),h.contains("styles.css?v=\(version)"),h.contains("audioPack.js?v=\(version)"),j.contains("const VERSION = \"\(version)\";") else{throw AppError.invalid}
     _=try nativeAppJS(j)
+    _=try nativeAudioJS(String(contentsOf:root.appendingPathComponent("audioPack.js"),encoding:.utf8))
 }
 private func fetch(_ url:URL,limit:Int=12*1024*1024) async throws -> Data {
     var r=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:9)
@@ -111,18 +136,22 @@ private final class ReleaseStore {
         try? fm.removeItem(at:staging)
     }
     func version()->String {lock.lock();defer{lock.unlock()};return readVersion(selected) ?? "0.0.0"}
-    func data(_ path:String)throws->Data {
+    func webRoot()throws->URL {
         lock.lock();defer{lock.unlock()}
-        let data=try Data(contentsOf:selected.appendingPathComponent(path))
-        if path=="app.js" {
-            guard let js=string(data) else{throw AppError.invalid}
-            return Data(try nativeAppJS(js).utf8)
-        }
-        if path=="styles.css" {
-            guard let css=string(data) else{throw AppError.invalid}
-            return Data(nativeCSS(css).utf8)
-        }
-        return data
+        let render=parent.appendingPathComponent("rendered-v2",isDirectory:true)
+        let temp=parent.appendingPathComponent("render-temp",isDirectory:true)
+        try? fm.removeItem(at:temp)
+        try fm.copyItem(at:selected,to:temp)
+        do {
+            for (file,adapt) in [("app.js",nativeAppJS),("audioPack.js",nativeAudioJS),("styles.css",{ (a:String)throws->String in nativeCSS(a) })] {
+                let u=temp.appendingPathComponent(file)
+                let src=try String(contentsOf:u,encoding:.utf8)
+                try adapt(src).write(to:u,atomically:true,encoding:.utf8)
+            }
+            try? fm.removeItem(at:render)
+            try fm.moveItem(at:temp,to:render)
+            return render
+        }catch{try? fm.removeItem(at:temp);throw error}
     }
     func remoteVersion() async throws -> String {
         let url=URL(string:pages+"version.json?check=\(Int(Date().timeIntervalSince1970*1000))")!
@@ -183,66 +212,64 @@ private final class ReleaseStore {
     }
 }
 
-private final class LoopbackServer {
-    let store:ReleaseStore
-    let queue=DispatchQueue(label:"com.demianmax.quinta.local-http",qos:.userInitiated)
-    private var listener:NWListener?
-    init(store:ReleaseStore){self.store=store}
-    func start(_ completion:@escaping(Bool)->Void) {
-        do {
-            let p=NWParameters.tcp
-            p.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:port)!)
-            p.requiredInterfaceType = .loopback
-            let l=try NWListener(using:p,on:NWEndpoint.Port(rawValue:port)!)
-            listener=l
-            l.newConnectionHandler={[weak self] conn in self?.accept(conn)}
-            l.stateUpdateHandler={state in
-                switch state {case .ready:DispatchQueue.main.async{completion(true)}
-                case .failed:DispatchQueue.main.async{completion(false)}
-                default:break}
-            }
-            l.start(queue:queue)
-        }catch{completion(false)}
+private final class AudioStore {
+    private let root:URL
+    private let current:URL
+    private let stage:URL
+    private let previous:URL
+    private var expected=Set<String>()
+    private var received=Set<String>()
+    private var total=0
+    init(){
+        root=fm.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!.appendingPathComponent("QuintaAudio",isDirectory:true)
+        current=root.appendingPathComponent("current",isDirectory:true)
+        stage=root.appendingPathComponent("staging",isDirectory:true)
+        previous=root.appendingPathComponent("previous",isDirectory:true)
+        try? fm.createDirectory(at:root,withIntermediateDirectories:true)
+        if !fm.fileExists(atPath:current.path),fm.fileExists(atPath:previous.path){try? fm.moveItem(at:previous,to:current)}
+        try? fm.removeItem(at:stage)
     }
-    private func accept(_ c:NWConnection) {
-        c.start(queue:queue); read(c,buffer:Data())
-        queue.asyncAfter(deadline:.now()+10){c.cancel()}
+    private func safe(_ name:String)->Bool{name.range(of:"^(?:[1-9][0-9]?|100|errou|mensagem_100_acertos)\\.mp3$",options:.regularExpression) != nil}
+    func list()->[String]{((try? fm.contentsOfDirectory(atPath:current.path)) ?? []).filter(safe).sorted()}
+    func read(_ name:String)throws->String{
+        guard safe(name) else{throw AppError.invalid}
+        let d=try Data(contentsOf:current.appendingPathComponent(name))
+        guard d.count<=1024*1024 else{throw AppError.invalid}
+        return d.base64EncodedString()
     }
-    private func read(_ c:NWConnection,buffer:Data) {
-        c.receive(minimumIncompleteLength:1,maximumLength:16384){[weak self] data,_,complete,error in
-            guard let self=self,error==nil else{c.cancel();return}
-            var all=buffer;if let data=data{all.append(data)}
-            guard all.count<=16384 else{self.respond(c,code:400,mime:"text/plain",body:Data());return}
-            if let range=all.range(of:Data("\r\n\r\n".utf8)),let header=String(data:all[..<range.lowerBound],encoding:.utf8){self.handle(c,header:header)}
-            else if complete{c.cancel()}else{self.read(c,buffer:all)}
-        }
+    func begin(_ names:[String])throws{
+        let set=Set(names)
+        guard names.count==set.count,names.count<=102, names.allSatisfy(safe),(1...100).allSatisfy({set.contains("\($0).mp3")}) else{throw AppError.invalid}
+        try? fm.removeItem(at:stage)
+        try fm.createDirectory(at:stage,withIntermediateDirectories:true)
+        expected=set;received=[];total=0
     }
-    private func handle(_ c:NWConnection,header:String) {
-        let lines=header.components(separatedBy:"\r\n")
-        let first=lines.first?.split(separator:" ") ?? []
-        let host=lines.dropFirst().first{$0.lowercased().hasPrefix("host:")}?.dropFirst(5).trimmingCharacters(in:.whitespaces)
-        guard first.count==3,["GET","HEAD"].contains(String(first[0])),host=="127.0.0.1:\(port)",first[1].hasPrefix("/"),!first[1].hasPrefix("//"),
-              let u=URLComponents(string:base+String(first[1])),let path=u.percentEncodedPath.removingPercentEncoding else{respond(c,code:400,mime:"text/plain",body:Data());return}
-        let file=path=="/" ? "index.html":String(path.dropFirst())
-        guard allowed(file) else{respond(c,code:404,mime:"text/plain",body:Data());return}
-        do {
-            let data=try store.data(file)
-            let ext=(file as NSString).pathExtension.lowercased()
-            let mime=["html":"text/html; charset=utf-8","css":"text/css; charset=utf-8","js":"text/javascript; charset=utf-8","json":"application/json","webmanifest":"application/manifest+json","png":"image/png","jpg":"image/jpeg","jpeg":"image/jpeg","webp":"image/webp","svg":"image/svg+xml","ico":"image/x-icon","woff":"font/woff","woff2":"font/woff2","mp3":"audio/mpeg","wav":"audio/wav","m4a":"audio/mp4","ogg":"audio/ogg","txt":"text/plain; charset=utf-8"][ext] ?? "application/octet-stream"
-            respond(c,code:200,mime:mime,body:data,head:first[0]=="HEAD")
-        }catch{respond(c,code:404,mime:"text/plain",body:Data())}
+    func put(_ name:String,_ encoded:String)throws{
+        guard safe(name),expected.contains(name),!received.contains(name),encoded.utf8.count<=1400000,let data=Data(base64Encoded:encoded),data.count>=2,data.count<=1024*1024 else{throw AppError.invalid}
+        let bytes=[UInt8](data.prefix(3))
+        guard (bytes.count>=3 && bytes[0]==0x49 && bytes[1]==0x44 && bytes[2]==0x33)||(bytes[0]==0xff && (bytes[1]&0xe0)==0xe0) else{throw AppError.invalid}
+        guard total+data.count<=50*1024*1024 else{throw AppError.invalid}
+        try data.write(to:stage.appendingPathComponent(name),options:.atomic)
+        received.insert(name);total+=data.count
     }
-    private func respond(_ c:NWConnection,code:Int,mime:String,body:Data,head:Bool=false) {
-        let reason=code==200 ? "OK":code==404 ? "Not Found":"Bad Request"
-        var response=Data("HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n".utf8)
-        if !head{response.append(body)}
-        c.send(content:response,completion:.contentProcessed{_ in c.cancel()})
+    func commit()throws{
+        guard !expected.isEmpty,expected==received else{throw AppError.invalid}
+        try? fm.removeItem(at:previous)
+        let existed=fm.fileExists(atPath:current.path)
+        if existed{try fm.moveItem(at:current,to:previous)}
+        do{try fm.moveItem(at:stage,to:current)}catch{if existed{try? fm.moveItem(at:previous,to:current)};throw error}
+        try? fm.removeItem(at:previous);expected=[];received=[];total=0
     }
+    func abort(){try? fm.removeItem(at:stage);expected=[];received=[];total=0}
+    func clear(){abort();try? fm.removeItem(at:current);try? fm.removeItem(at:previous)}
 }
-
 private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegate,WKScriptMessageHandlerWithReply {
     private let store=ReleaseStore()
-    private var server:LoopbackServer!
+    private let audio=AudioStore()
+    private var localRoot:URL?
+    private let errorLabel=UILabel()
+    private let retryButton=UIButton(type:.system)
+    private var loadToken=0
     private var web:WKWebView!
     private let cover=UIView()
     private var ready=false
@@ -261,8 +288,6 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         config.allowsInlineMediaPlayback=true
         config.mediaTypesRequiringUserActionForPlayback=[]
         config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"quinta")
-        let bridge=(try? String(contentsOf:Bundle.main.resourceURL!.appendingPathComponent("NativeBridge.js"),encoding:.utf8)) ?? ""
-        config.userContentController.addUserScript(WKUserScript(source:bridge,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         web=WKWebView(frame:view.bounds,configuration:config)
         web.autoresizingMask=[.flexibleWidth,.flexibleHeight]
         web.navigationDelegate=self;web.uiDelegate=self
@@ -275,12 +300,21 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         view.addSubview(web)
         cover.backgroundColor=background;cover.frame=view.bounds;cover.autoresizingMask=[.flexibleWidth,.flexibleHeight]
         view.addSubview(cover)
-        server=LoopbackServer(store:store)
-        server.start{[weak self] ok in
-            guard let self=self else{return}
-            if ok{self.load()}else{self.showFailure()}
-        }
+        errorLabel.text="Não foi possível carregar o QUINTA"
+        errorLabel.textColor = .white
+        errorLabel.font = .systemFont(ofSize:17,weight:.medium)
+        errorLabel.textAlignment = .center;errorLabel.numberOfLines=0
+        retryButton.setTitle("Tentar novamente",for:.normal)
+        retryButton.addTarget(self,action:#selector(retry),for:.touchUpInside)
+        let errorStack=UIStackView(arrangedSubviews:[errorLabel,retryButton])
+        errorStack.axis = .vertical;errorStack.spacing=16;errorStack.alignment = .center
+        errorStack.translatesAutoresizingMaskIntoConstraints=false
+        cover.addSubview(errorStack)
+        NSLayoutConstraint.activate([errorStack.centerXAnchor.constraint(equalTo:cover.centerXAnchor),errorStack.centerYAnchor.constraint(equalTo:cover.centerYAnchor),errorStack.leadingAnchor.constraint(greaterThanOrEqualTo:cover.leadingAnchor,constant:24),errorStack.trailingAnchor.constraint(lessThanOrEqualTo:cover.trailingAnchor,constant:-24)])
+        errorLabel.isHidden=true;retryButton.isHidden=true
+        load()
     }
+    @objc private func retry(){attempts=0;load()}
     private func layout()->[String:Double] {
         let a=view.safeAreaInsets,b=view.window?.safeAreaInsets ?? .zero
         return ["top":Double(max(a.top,b.top)),"bottom":Double(max(a.bottom,b.bottom)),"left":Double(max(a.left,b.left)),"right":Double(max(a.right,b.right)),"width":Double(view.bounds.width),"height":Double(view.bounds.height)]
@@ -295,15 +329,37 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         if let d=try? JSONSerialization.data(withJSONObject:i),let s=string(d){web.evaluateJavaScript("window.__quintaInsets && window.__quintaInsets(\(s))",completionHandler:nil)}
     }
     private func load(){
+        loadToken+=1;let token=loadToken
         ready=false;loading=true;cover.isHidden=false;web.isUserInteractionEnabled=false
-        let req=URLRequest(url:URL(string:base+"/index.html?v="+store.version())!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:10)
-        web.load(req)
+        errorLabel.isHidden=true;retryButton.isHidden=true
+        do{
+            let root=try store.webRoot()
+            localRoot=root
+            let saved=UserDefaults.standard.dictionary(forKey:preferenceKey) ?? [:]
+            let data=try JSONSerialization.data(withJSONObject:saved)
+            let savedJSON=string(data) ?? "{}"
+            let bridge=try String(contentsOf:Bundle.main.resourceURL!.appendingPathComponent("NativeBridge.js"),encoding:.utf8)
+            let c=web.configuration.userContentController
+            c.removeAllUserScripts()
+            c.addUserScript(WKUserScript(source:"window.__quintaSaved = "+savedJSON+";\n"+bridge,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+            web.loadFileURL(root.appendingPathComponent("index.html"),allowingReadAccessTo:root)
+            // Start the watchdog at the navigation request, not at didFinish.
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.2){[weak self] in
+                guard let self=self,self.loadToken==token,self.loading,!self.ready else{return}
+                self.web.evaluateJavaScript("Boolean(document.readyState !== 'loading' && document.getElementById('number') && document.getElementById('settingsBtn'))"){[weak self] result,error in
+                    guard let self=self,self.loadToken==token,!self.ready else{return}
+                    if error==nil,(result as? Bool)==true{self.reveal()}
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline:.now()+4){[weak self] in
+                guard let self=self,self.loadToken==token,self.loading,!self.ready else{return}
+                self.fallback()
+            }
+        }catch{fallback()}
     }
     private func showFailure(){
-        loading=false;cover.isHidden=true;web.isUserInteractionEnabled=true
-        let alert=UIAlertController(title:"QUINTA",message:"Não foi possível abrir o conteúdo local. Feche e abra o aplicativo novamente.",preferredStyle:.alert)
-        alert.addAction(UIAlertAction(title:"OK",style:.default))
-        if presentedViewController==nil{present(alert,animated:true)}
+        loading=false;cover.isHidden=false;web.isUserInteractionEnabled=false
+        errorLabel.isHidden=false;retryButton.isHidden=false
     }
     private func fallback(){
         if attempts==0,store.rollbackToPrevious(){attempts+=1;load()}
@@ -313,17 +369,18 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         if !ready{
             // JS measures its own critical controls and confirms the native safe areas.
             web.evaluateJavaScript("window.__quintaBegin && window.__quintaBegin()",completionHandler:nil)
-            let current=web.url
-            DispatchQueue.main.asyncAfter(deadline:.now()+2.5){[weak self] in
-                guard let self=self,!self.ready,self.loading,self.web.url==current else{return}
+            let token=loadToken
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.2){[weak self] in
+                guard let self=self,!self.ready,self.loading,self.loadToken==token else{return}
                 self.web.evaluateJavaScript("Boolean(document.getElementById('number') && document.getElementById('settingsBtn'))"){result,error in
+                    guard self.loadToken==token,self.loading,!self.ready else{return}
                     if error==nil,(result as? Bool)==true{self.reveal()}else{self.fallback()}
                 }
             }
         }
     }
-    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if loading{fallback()}}
-    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){if loading{fallback()}}
+    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if loading,(error as NSError).code != NSURLErrorCancelled{fallback()}}
+    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){if loading,(error as NSError).code != NSURLErrorCancelled{fallback()}}
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){attempts=0;load()}
     private func reveal(){
         guard !ready else{return}
@@ -332,7 +389,10 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         runTest()
 #endif
     }
-    private func trusted(_ url:URL?)->Bool{url?.scheme=="http" && url?.host=="127.0.0.1" && url?.port==Int(port)}
+    private func trusted(_ url:URL?)->Bool{
+        guard let u=url,u.isFileURL,let root=localRoot else{return false}
+        return u.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root.resolvingSymlinksInPath().standardizedFileURL.path+"/")
+    }
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
         if trusted(action.request.url){decisionHandler(.allow);return}
         decisionHandler(.cancel)
@@ -349,7 +409,7 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         a.addAction(UIAlertAction(title:"OK",style:.default){_ in completionHandler()});present(a,animated:true)
     }
     func userContentController(_ userContentController:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void) {
-        guard message.frameInfo.isMainFrame,trusted(message.frameInfo.request.url),let p=message.body as? [String:Any],let op=p["op"] as? String else{replyHandler(nil,"Invalid request");return}
+        guard message.frameInfo.isMainFrame,let p=message.body as? [String:Any],let op=p["op"] as? String else{replyHandler(nil,"Invalid request");return}
         switch op {
         case "insets":replyHandler(layout(),nil)
         case "ready":
@@ -357,6 +417,24 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
             let stable=view.window != nil && (i["width"] ?? 0)>0 && (i["height"] ?? 0)>0 && (i["top"] ?? 0)>0 && ["top","bottom","left","right","width","height"].allSatisfy{abs((i[$0] ?? 0)-(r[$0] ?? -100))<0.6}
             if stable {reveal()}
             replyHandler(["accepted":stable,"insets":i],nil)
+        case "save":
+            guard let key=p["key"] as? String,["quinta2_settings_v1","quinta2_last_number_v1"].contains(key) else{replyHandler(nil,"Invalid key");return}
+            var saved=UserDefaults.standard.dictionary(forKey:preferenceKey) ?? [:]
+            if let value=p["value"] as? String,value.utf8.count<=2*1024*1024{saved[key]=value}
+            else if p["value"] is NSNull{saved.removeValue(forKey:key)}
+            else{replyHandler(nil,"Invalid value");return}
+            UserDefaults.standard.set(saved,forKey:preferenceKey);replyHandler([:],nil)
+        case "audioList":replyHandler(["names":audio.list()],nil)
+        case "audioRead":
+            do{guard let name=p["name"] as? String else{throw AppError.invalid};replyHandler(["data":try audio.read(name)],nil)}catch{replyHandler(nil,"Audio unavailable")}
+        case "audioBegin":
+            do{guard let names=p["names"] as? [String] else{throw AppError.invalid};try audio.begin(names);replyHandler([:],nil)}catch{replyHandler(nil,"Invalid audio pack")}
+        case "audioPut":
+            do{guard let name=p["name"] as? String,let data=p["data"] as? String else{throw AppError.invalid};try audio.put(name,data);replyHandler([:],nil)}catch{replyHandler(nil,"Audio write failed")}
+        case "audioCommit":
+            do{try audio.commit();replyHandler([:],nil)}catch{replyHandler(nil,"Audio import incomplete")}
+        case "audioAbort":audio.abort();replyHandler([:],nil)
+        case "audioClear":audio.clear();replyHandler([:],nil)
         case "version":
             Task{do{let v=try await store.remoteVersion();replyHandler(["version":v],nil)}catch{replyHandler(nil,"Offline")}}
         case "stage":
@@ -388,16 +466,23 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
             const version=document.querySelector('#versionText')?.textContent;
             const elems=['number','leftBtn','rightBtn','settingsBtn','nextBtn'];
             const bounds=elems.map(id=>{const e=document.getElementById(id);if(!e)return {id,missing:true};let r=e.getBoundingClientRect();return {id,x:r.x,y:r.y,w:r.width,h:r.height,inside:r.left>=-1&&r.right<=innerWidth+1};});
-            let storage=false,previous=false,idb=false,previousIDB=false,stable=false;
-            try {previous=localStorage.getItem('__quinta_test')==='ok';localStorage.setItem('__quinta_test','ok');storage=localStorage.getItem('__quinta_test')==='ok';}catch(e){}
-            try {const db=await new Promise((resolve,reject)=>{let r=indexedDB.open('__quinta_test_db',1);r.onupgradeneeded=()=>r.result.createObjectStore('test');r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
-              previousIDB=await new Promise((resolve,reject)=>{let r=db.transaction('test').objectStore('test').get('persist');r.onsuccess=()=>resolve(r.result==='ok');r.onerror=reject;});
-              await new Promise((resolve,reject)=>{let t=db.transaction('test','readwrite');t.objectStore('test').put('ok','persist');t.oncomplete=resolve;t.onerror=reject;});
-              db.close();idb=true;}catch(e){}
+            let storage=false,previous=false,audioStore=false,previousAudio=false,stable=false;
+            try {const old=localStorage.getItem('quinta2_last_number_v1');previous=!!window.__quintaSaved?.quinta2_last_number_v1;localStorage.setItem('quinta2_last_number_v1',old||'33');storage=!!localStorage.getItem('quinta2_last_number_v1');}catch(e){}
+            try {
+               const ask=(op,extra={})=>window.webkit.messageHandlers.quinta.postMessage({op,...extra});
+               const list=await ask('audioList');previousAudio=list.names.length===100;
+               if(!previousAudio){
+                  const names=Array.from({length:100},(_,i)=>(i+1)+'.mp3');
+                  await ask('audioBegin',{names});
+                  for(const name of names)await ask('audioPut',{name,data:'SUQz'});
+                  await ask('audioCommit');
+               }
+               audioStore=(await ask('audioList')).names.length===100 && (await ask('audioRead',{name:'33.mp3'})).data==='SUQz';
+            }catch(e){}
             const rect=()=>elems.map(id=>{let r=document.getElementById(id)?.getBoundingClientRect();return r?[r.x,r.y,r.width,r.height]:[]});
             let one=rect();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let two=rect();
             stable=one.every((a,i)=>a.every((v,j)=>Math.abs(v-two[i][j])<.5));
-            return {version,bounds,storage,previous,idb,previousIDB,stable,width:innerWidth,height:innerHeight,number:document.querySelector('#number')?.textContent};
+            return {version,bounds,storage,previous,audioStore,previousAudio,stable,width:innerWidth,height:innerHeight,number:document.querySelector('#number')?.textContent};
             """,arguments:[:],in:nil,in:.page){result in
             let report:[String:Any]
             switch result{case .success(let obj):report=(obj as? [String:Any]) ?? ["error":"invalid result"];case .failure(let e):report=["error":e.localizedDescription]}
