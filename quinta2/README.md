@@ -23,6 +23,17 @@ O aplicativo original continua em \`/quinta/\`
 - A cada 100 acertos acumulados, interrompe o avanço e pergunta se deseja continuar ou encerrar por agora, sem reiniciar os acertos
 - Dados do novo aprendizado ficam no armazenamento existente do QUINTA, mantendo os contadores e demais preferências
 
+## Ajuste dos botões de direção, v2.2.6
+
+Referência visual: imagem enviada com o layout desejado à direita
+
+- Os botões **Esquerda** e **Direita** começam maiores, sem aumento posterior
+- Altura responsiva estável pelo `svh`: `clamp(128px, 20svh, 185px)` em iPhones comuns
+- Em telas de até 760px de altura: `clamp(108px, 17svh, 135px)`, evitando cortes
+- Painel não cresce por `flex` durante ou após a abertura
+- Feedback ligeiramente mais compacto e pequenas correções de espaços verticais para priorizar os botões
+- Sem alteração na lógica do treino, no áudio Humberto, nos dados locais ou na interface de atualizações
+
 ## Botões sem salto de altura, v2.2.5
 
 O painel Fast Tap agora nasce com a altura maior, estável desde a primeira renderização no iPhone

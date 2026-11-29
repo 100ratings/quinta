@@ -574,3 +574,37 @@ input[type="checkbox"],input[type="radio"],button {
     min-height: 0;
   }
 }
+
+
+/* v2.2.6: larger direction buttons from first paint, matching reference
+   Stable small-viewport height avoids the delayed flex growth seen on iPhone */
+@media (max-width: 699px) {
+  #fastPanel:not([hidden]) {
+    height: clamp(128px, 20vh, 185px);
+    height: clamp(128px, 20svh, 185px);
+    flex: 0 0 auto;
+    min-height: 0;
+    max-height: none;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  #fastPanel .direction {
+    height: 100%;
+    min-height: 0;
+  }
+  .feedback {
+    height: clamp(90px, 11svh, 115px);
+    min-height: 0;
+    max-height: none;
+  }
+  .direction-row { margin-top: 12px; }
+  .cta-row { margin-top: 9px; }
+}
+@media (max-width: 699px) and (max-height: 760px) {
+  #fastPanel:not([hidden]) {
+    height: clamp(108px, 17svh, 135px);
+  }
+  .feedback {
+    height: clamp(84px, 10svh, 96px);
+  }
+}
