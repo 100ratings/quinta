@@ -23,6 +23,19 @@ O aplicativo original continua em \`/quinta/\`
 - A cada 100 acertos acumulados, interrompe o avanço e pergunta se deseja continuar ou encerrar por agora, sem reiniciar os acertos
 - Dados do novo aprendizado ficam no armazenamento existente do QUINTA, mantendo os contadores e demais preferências
 
+## Restaurar o número na abertura, v2.2.9
+
+Ao abrir o QUINTA, o número anterior é restaurado para reduzir a diferença entre a captura de tela que o iOS exibe durante a animação de abertura e a interface carregada pelo navegador
+
+- Sempre que um número é apresentado, seu valor é salvo no `localStorage` sob a chave independente `quinta2_last_number_v1`
+- Ao iniciar uma **nova sessão**, o app valida o número salvo e o reutiliza se estiver dentro do intervalo configurado
+- Na primeira utilização, ou se não houver número válido no intervalo atual, sorteia normalmente
+- O número restaurado é mostrado e pronunciado com o mecanismo de voz configurado, o cronômetro é reiniciado para uma nova resposta
+- Restaurar um número **não aumenta nem reduz** acertos, erros ou dados do aprendizado adaptativo
+- O botão **Novo número** e o avanço automático após uma resposta correta continuam sorteando números diferentes normalmente
+- Nenhuma alteração no CSS, no layout, nos MP3s, nos controles ou no sistema de atualizações
+- A animação de abertura é controlada pelo iOS, portanto a restauração reduz a troca de conteúdo, mas não garante eliminar qualquer movimento do sistema
+
 ## Cartão sem deslocamento na abertura, v2.2.8
 
 Correção fundamentada na análise quadro a quadro do vídeo de abertura da PWA no iPhone: entre dois quadros consecutivos, os botões variaram cerca de 10px de posição, o feedback 14px e as estatísticas 22px, embora a altura dos botões permanecesse estável

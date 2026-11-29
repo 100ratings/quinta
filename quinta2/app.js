@@ -1,8 +1,9 @@
 (function () {
   "use strict";
 
-  const VERSION = "2.2.8";
+  const VERSION = "2.2.9";
   const STORAGE_KEY = "quinta2_settings_v1";
+  const LAST_NUMBER_KEY = "quinta2_last_number_v1";
   const $ = (selector) => document.querySelector(selector);
   const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 
@@ -470,22 +471,38 @@
     sel.disabled=settings.speechSource!=="native";
   }
 
-  function newNumber() {
+  function presentNumber(number) {
     if(pendingNext!==null) {clearTimeout(pendingNext);pendingNext=null;}
     if(activeFlashTimeout!==null) {clearTimeout(activeFlashTimeout);activeFlashTimeout=null;}
     if(speechSafetyTimer!==null) {clearTimeout(speechSafetyTimer);speechSafetyTimer=null;}
     stopAudio();
     const token=++speechToken;
-    const [a,b]=currentRange();
-    N=chooseNumber(a,b);
+    N=number;
     lastN=N;locked=false;startTime=performance.now();elapsedStop=null;
     $("#number").textContent=String(N);
+    // Keep the previous visible number between genuine app launches, without
+    // mixing this UI state into the user's training statistics or settings
+    try {localStorage.setItem(LAST_NUMBER_KEY,String(N));} catch (_) {}
     setFeedback(null);clearActive();
     awaitingSpeech=!!settings.tts&&settings.speechSource!=="off";
     if(awaitingSpeech) {
       speechSafetyTimer=setTimeout(()=>finishSpeechTiming(token),4000);
     }
     if(!speak(N,false,()=>finishSpeechTiming(token),N+".mp3"))finishSpeechTiming(token);
+  }
+  function newNumber() {
+    const [a,b]=currentRange();
+    presentNumber(chooseNumber(a,b));
+  }
+  function restoreLastNumber() {
+    try {
+      const saved=localStorage.getItem(LAST_NUMBER_KEY);
+      if(saved===null)return false;
+      const previous=Number(saved),[a,b]=currentRange();
+      if(!Number.isSafeInteger(previous)||previous<a||previous>b)return false;
+      presentNumber(previous);
+      return true;
+    } catch (_) {return false;}
   }
   function checkMilestone() {
     if(settings.ok<=0 || settings.ok%100!==0 || settings.lastEggMilestone===settings.ok) return false;
@@ -723,7 +740,7 @@
     if(window.QuintaAudioPack) {
       window.QuintaAudioPack.init().then(()=>updateAudioUI()).catch(()=>updateAudioUI(t("audioStorageFailed")));
     }
-    newNumber();
+    if(!restoreLastNumber())newNumber();
     updateTimer();
     checkUpdates(true);
   }
