@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "2.2.9";
+  const VERSION = "2.2.10";
   const STORAGE_KEY = "quinta2_settings_v1";
   const LAST_NUMBER_KEY = "quinta2_last_number_v1";
   const $ = (selector) => document.querySelector(selector);
@@ -344,8 +344,11 @@
   }
   function updateTimer() {
     const elapsed = N===null ? 0 : (elapsedStop===null ? (awaitingSpeech?0:(performance.now()-startTime)/1000) : elapsedStop);
-    $("#timer").textContent=numSeconds(Math.max(0,elapsed));
-    requestAnimationFrame(updateTimer);
+    const display=numSeconds(Math.max(0,elapsed));
+    const label=$("#timer");
+    if(label.textContent!==display)label.textContent=display;
+    // The display shows tenths: 10 refreshes/s instead of 60 DOM writes/s
+    setTimeout(updateTimer,100);
   }
   function markActive(side) {
     if(activeFlashTimeout!==null) {clearTimeout(activeFlashTimeout);activeFlashTimeout=null;}
@@ -737,12 +740,18 @@
     applyLanguage();
     refreshVoices();
     if("speechSynthesis" in window) window.speechSynthesis.onvoiceschanged=refreshVoices;
-    if(window.QuintaAudioPack) {
-      window.QuintaAudioPack.init().then(()=>updateAudioUI()).catch(()=>updateAudioUI(t("audioStorageFailed")));
-    }
     if(!restoreLastNumber())newNumber();
     updateTimer();
     checkUpdates(true);
+    // Give Safari the first visual frame before opening IndexedDB and
+    // decoding the saved voice pack, which can be heavy on older iPhones
+    if(window.QuintaAudioPack) {
+      requestAnimationFrame(()=>{
+        setTimeout(()=>{
+          window.QuintaAudioPack.init().then(()=>updateAudioUI()).catch(()=>updateAudioUI(t("audioStorageFailed")));
+        },0);
+      });
+    }
   }
   init();
 })();

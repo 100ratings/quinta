@@ -23,6 +23,20 @@ O aplicativo original continua em \`/quinta/\`
 - A cada 100 acertos acumulados, interrompe o avanço e pergunta se deseja continuar ou encerrar por agora, sem reiniciar os acertos
 - Dados do novo aprendizado ficam no armazenamento existente do QUINTA, mantendo os contadores e demais preferências
 
+## Abertura mais rápida e visualmente consistente, v2.2.10
+
+Análise do novo vídeo: após a primeira renderização do QUINTA, os botões permaneceram na mesma posição nos quadros comparados, então não foi necessário alterar novamente o CSS, o movimento remanescente está concentrado na abertura e na transição do iOS
+
+- O HTML executa um pequeno script local, antes dos arquivos JavaScript carregados com `defer`, para restaurar de imediato o último número válido, as estatísticas e o modo de treinamento
+- A restauração antecipa a apresentação visual para reduzir alterações de conteúdo na primeira renderização
+- O fluxo completo do QUINTA continua responsável pela validação, sorteio, áudio e cronômetro, sem alterar as regras do jogo
+- O carregamento do IndexedDB e a preparação dos 102 MP3s do Humberto são iniciados após o primeiro quadro, priorizando o desenho da interface
+- O cronômetro passa a atualizar o texto 10 vezes por segundo, suficiente para mostrar décimos, em vez de processar o DOM a cada frame
+- O último número permanece em `quinta2_last_number_v1`; os contadores e a lógica adaptativa continuam em `quinta2_settings_v1`
+- CSS, tamanhos dos botões, sistema de cache busting e política de atualizações permanecem os mesmos
+- Nenhum código web controla a animação nativa do iOS ao abrir o aplicativo, portanto uma leve transição visual pode persistir
+- A reprodução de áudio não foi removida nem reconfigurada, e o pacote importado permanece salvo no aparelho
+
 ## Restaurar o número na abertura, v2.2.9
 
 Ao abrir o QUINTA, o número anterior é restaurado para reduzir a diferença entre a captura de tela que o iOS exibe durante a animação de abertura e a interface carregada pelo navegador

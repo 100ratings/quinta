@@ -9,20 +9,20 @@
   <meta name="apple-mobile-web-app-title" content="QUINTA">
   <meta name="description" content="QUINTA, training for the five-item force">
   <title>QUINTA</title>
-  <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png?v=2.2.9">
-  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png?v=2.2.9">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png?v=2.2.9">
-  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2.2.9">
-  <link rel="manifest" href="./site.webmanifest?v=2.2.9">
-  <link rel="stylesheet" href="./styles.css?v=2.2.9">
-  <script src="./audioPack.js?v=2.2.9" defer></script>
-  <script src="./app.js?v=2.2.9" defer></script>
+  <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png?v=2.2.10">
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png?v=2.2.10">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png?v=2.2.10">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2.2.10">
+  <link rel="manifest" href="./site.webmanifest?v=2.2.10">
+  <link rel="stylesheet" href="./styles.css?v=2.2.10">
+  <script src="./audioPack.js?v=2.2.10" defer></script>
+  <script src="./app.js?v=2.2.10" defer></script>
 </head>
 <body>
   <main class="app">
     <header class="topbar">
       <div class="brand">
-        <img class="brand-mark" src="./icon-192.png?v=2.2.9" alt="" width="39" height="39">
+        <img class="brand-mark" src="./icon-192.png?v=2.2.10" alt="" width="39" height="39">
         <div class="brand-copy"><strong>QUINTA</strong><small data-i18n="subtitle">TREINAMENTO</small></div>
       </div>
       <div class="top-actions">
@@ -90,7 +90,44 @@
       </div>
       <div class="time-legend" id="timeLegend">Aprendendo seu ritmo · 0/8</div>
     </section>
-    
+    <script>
+      /* QUINTA first paint: restore visible state before deferred scripts initialize
+         This is intentionally small, local-only and independent of the audio pack */
+      (() => {
+        try {
+          const saved=JSON.parse(localStorage.getItem("quinta2_settings_v1")||"{}");
+          const s=saved&&typeof saved==="object"&&!Array.isArray(saved)?saved:{};
+          const get=id=>document.getElementById(id);
+          const numeric=v=>Number.isSafeInteger(Number(v))&&Number(v)>=0?Number(v):null;
+          const ok=numeric(s.ok),err=numeric(s.err);
+          if(ok!==null)get("ok").textContent=String(ok);
+          if(err!==null)get("err").textContent=String(err);
+          let low=1,high=40;
+          if(s.range==="custom") {
+            const a=numeric(s.minN),b=numeric(s.maxN);
+            if(a!==null&&b!==null){low=Math.max(1,Math.min(9999,Math.min(a,b)));high=Math.max(1,Math.min(9999,Math.max(a,b)));}
+          } else if(typeof s.range==="string") {
+            const m=/^([0-9]+)-([0-9]+)$/.exec(s.range);
+            if(m) {
+              const a=Number(m[1]),b=Number(m[2]);
+              if(a>=1&&b<=9999&&a<=b){low=a;high=b;}
+            }
+          }
+          const last=localStorage.getItem("quinta2_last_number_v1");
+          if(last!==null) {
+            const n=Number(last);
+            if(Number.isSafeInteger(n)&&n>=low&&n<=high)get("number").textContent=String(n);
+          }
+          if(s.mode==="traditional") {
+            get("fastPanel").hidden=true;
+            get("traditionalPanel").hidden=false;
+            get("modeBadge").textContent=(s.language==="en"?"Traditional":"Tradicional");
+            get("hint").textContent=s.language==="en"?"Choose counting type and starting side":"Escolha o tipo de contagem e o lado inicial";
+          }
+          if(["auto","pt","en"].includes(s.language))get("languageSel").value=s.language;
+        } catch (_) {}
+      })();
+    </script>
   </main>
 
   <div class="overlay" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsHeading" hidden>
