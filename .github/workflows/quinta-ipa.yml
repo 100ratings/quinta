@@ -1,0 +1,29 @@
+name: Build QUINTA IPA
+on:
+  push:
+    branches: [ipa-quinta]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify device ARM64 IPA
+        run: bash ios-wrapper/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QUINTA-IPA
+          path: QUINTA.ipa
+          if-no-files-found: error
+      - name: Test iOS Simulator and persistent storage
+        continue-on-error: true
+        run: bash ios-wrapper/simulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: QUINTA-simulator-QA
+          path: build/qa/
+          if-no-files-found: warn
