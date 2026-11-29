@@ -23,6 +23,18 @@ O aplicativo original continua em \`/quinta/\`
 - A cada 100 acertos acumulados, interrompe o avanço e pergunta se deseja continuar ou encerrar por agora, sem reiniciar os acertos
 - Dados do novo aprendizado ficam no armazenamento existente do QUINTA, mantendo os contadores e demais preferências
 
+## Altura estável ao puxar a tela, v2.2.7
+
+O problema visual ocorria quando o gesto de puxar para baixo fazia o Safari/iOS recalcular a altura dinâmica do viewport, alterando a distribuição vertical do cartão de treinamento
+
+- O contêiner da tela de treino passa a usar `100lvh` (large viewport) desde a primeira renderização, em vez de `100dvh` (dynamic viewport), com fallback `100vh`
+- Isso reserva desde o início a área expandida que antes surgia depois do gesto, sem depender de eventos de rolagem
+- Os botões Esquerda e Direita mantêm o tamanho grande (`clamp(128px, 20lvh, 185px)`) e não crescem por flexbox
+- A área de feedback também utiliza referência `lvh`, evitando mudanças quando as barras do navegador aparecem ou desaparecem
+- `overscroll-behavior-y` evita efeitos de rolagem elástica/atualização por puxar quando o Safari oferece suporte
+- Permanece possível rolar o conteúdo quando não cabe na tela, especialmente em iPhones menores ou com texto ampliado
+- Não altera as funções do treinamento, vozes, estatísticas, importação dos MP3s ou atualizações automáticas
+
 ## Ajuste dos botões de direção, v2.2.6
 
 Referência visual: imagem enviada com o layout desejado à direita

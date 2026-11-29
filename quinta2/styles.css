@@ -418,7 +418,9 @@ input[type="checkbox"]{accent-color:#f5f5f6;width:17px;height:17px;cursor:pointe
     display: flex;
     flex-direction: column;
     min-height: 100vh;
-    min-height: 100dvh;
+    height: 100vh;
+    min-height: 100lvh;
+    height: 100lvh;
     box-sizing: border-box;
   }
   .card {
@@ -556,32 +558,17 @@ input[type="checkbox"],input[type="radio"],button {
 .lang-select{font-size:16px !important}
 
 
-/* v2.2.5: keep the answer buttons large from the first frame on iOS
-   Do not let the fast panel grow while the viewport settles after launch */
+/* v2.2.7: iPhone viewport stabilization
+   Lock the outer training layout to the LARGEST stable viewport from first
+   paint, not the changing dynamic viewport affected by browser toolbar
+   reveal/hide or rubber-band gestures
+   Keep Left/Right controls at the large size chosen in v2.2.6 */
 @media (max-width: 699px) {
-  #fastPanel:not([hidden]) {
-    /* svh is stable when Safari browser UI appears or disappears */
-    height: clamp(118px, 18vh, 160px);
-    height: clamp(118px, 18svh, 160px);
-    flex: 0 0 auto;
-    min-height: 0;
-    max-height: none;
-    grid-template-rows: minmax(0, 1fr);
-    align-items: stretch;
-  }
-  #fastPanel .direction {
-    height: 100%;
-    min-height: 0;
-  }
-}
-
-
-/* v2.2.6: larger direction buttons from first paint, matching reference
-   Stable small-viewport height avoids the delayed flex growth seen on iPhone */
-@media (max-width: 699px) {
+  html, body { overscroll-behavior-y: none; }
+  .app { overscroll-behavior-y: contain; }
   #fastPanel:not([hidden]) {
     height: clamp(128px, 20vh, 185px);
-    height: clamp(128px, 20svh, 185px);
+    height: clamp(128px, 20lvh, 185px);
     flex: 0 0 auto;
     min-height: 0;
     max-height: none;
@@ -593,7 +580,7 @@ input[type="checkbox"],input[type="radio"],button {
     min-height: 0;
   }
   .feedback {
-    height: clamp(90px, 11svh, 115px);
+    height: clamp(90px, 11lvh, 115px);
     min-height: 0;
     max-height: none;
   }
@@ -601,10 +588,6 @@ input[type="checkbox"],input[type="radio"],button {
   .cta-row { margin-top: 9px; }
 }
 @media (max-width: 699px) and (max-height: 760px) {
-  #fastPanel:not([hidden]) {
-    height: clamp(108px, 17svh, 135px);
-  }
-  .feedback {
-    height: clamp(84px, 10svh, 96px);
-  }
+  #fastPanel:not([hidden]) { height: clamp(108px, 17lvh, 135px); }
+  .feedback { height: clamp(84px, 10lvh, 96px); }
 }
