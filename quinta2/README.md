@@ -23,6 +23,20 @@ O aplicativo original continua em \`/quinta/\`
 - A cada 100 acertos acumulados, interrompe o avanço e pergunta se deseja continuar ou encerrar por agora, sem reiniciar os acertos
 - Dados do novo aprendizado ficam no armazenamento existente do QUINTA, mantendo os contadores e demais preferências
 
+## Cartão sem deslocamento na abertura, v2.2.8
+
+Correção fundamentada na análise quadro a quadro do vídeo de abertura da PWA no iPhone: entre dois quadros consecutivos, os botões variaram cerca de 10px de posição, o feedback 14px e as estatísticas 22px, embora a altura dos botões permanecesse estável
+
+A causa estava na combinação de altura de tela rígida (`100lvh`), cartão esticável (`flex: 1 0 auto`) e distribuição vertical `justify-content: space-between`, que mudava o espaçamento entre os blocos durante a estabilização da viewport do iOS
+
+- `.app` deixa de ter altura fixa baseada em `vh/lvh/dvh`, permitindo altura natural do conteúdo
+- `.card` deixa de se esticar com flex e usa `justify-content: flex-start`, mantendo os blocos ancorados
+- Botões Esquerda/Direita preservam o tamanho grande, com altura proporcional à **largura** da tela: `clamp(128px, 42vw, 185px)`
+- Feedback também baseado na largura: `clamp(90px, 25vw, 115px)`
+- Elimina dependência vertical que causava mudanças de posição ao mostrar ou ocultar barras do iOS
+- Caso a tela fique pequena, permite rolagem normal em vez de comprimir ou deslocar controles
+- Não modifica o JavaScript do treinamento além da constante da versão, preservando voz Humberto, estatísticas e atualizações
+
 ## Altura estável ao puxar a tela, v2.2.7
 
 O problema visual ocorria quando o gesto de puxar para baixo fazia o Safari/iOS recalcular a altura dinâmica do viewport, alterando a distribuição vertical do cartão de treinamento
