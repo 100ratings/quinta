@@ -23,6 +23,16 @@ O aplicativo original continua em \`/quinta/\`
 - A cada 100 acertos acumulados, interrompe o avanço e pergunta se deseja continuar ou encerrar por agora, sem reiniciar os acertos
 - Dados do novo aprendizado ficam no armazenamento existente do QUINTA, mantendo os contadores e demais preferências
 
+## Botões sem salto de altura, v2.2.5
+
+O painel Fast Tap agora nasce com a altura maior, estável desde a primeira renderização no iPhone
+
+- Eliminado o crescimento flexível de `#fastPanel` durante a estabilização do viewport
+- Altura visual fixa por resolução com `clamp(118px, 18svh, 160px)`, usando `svh` para não acompanhar a barra dinâmica do Safari
+- Os botões **Esquerda** e **Direita** ocupam 100% dessa área desde o início
+- Telas menores continuam usando valores proporcionais, evitando cortes desnecessários
+- Não altera regras, respostas, cronômetros, áudio Azure, configurações nem contadores
+
 ## Padrão de atualizações, v2.2.4
 
 Este padrão serve de referência para os futuros apps

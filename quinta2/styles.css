@@ -554,3 +554,23 @@ input[type="checkbox"],input[type="radio"],button {
 #audioPackFile{font-size:16px !important}
 #audioPackFile::file-selector-button{font-size:16px}
 .lang-select{font-size:16px !important}
+
+
+/* v2.2.5: keep the answer buttons large from the first frame on iOS
+   Do not let the fast panel grow while the viewport settles after launch */
+@media (max-width: 699px) {
+  #fastPanel:not([hidden]) {
+    /* svh is stable when Safari browser UI appears or disappears */
+    height: clamp(118px, 18vh, 160px);
+    height: clamp(118px, 18svh, 160px);
+    flex: 0 0 auto;
+    min-height: 0;
+    max-height: none;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  #fastPanel .direction {
+    height: 100%;
+    min-height: 0;
+  }
+}
