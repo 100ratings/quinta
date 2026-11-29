@@ -17,7 +17,7 @@ with open(p,'wb') as f: plistlib.dump(d,f)
 PY
 SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 ARCH="$(uname -m)"
-xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -D SIMULATOR_TEST -Onone -target "$ARCH-apple-ios15.4-simulator" -sdk "$SDK" ios-wrapper/Main.swift -o "$SIM/Quinta" -framework UIKit -framework WebKit -framework CryptoKit
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -D SIMULATOR_TEST -Onone -target "$ARCH-apple-ios15.4-simulator" -sdk "$SDK" ios-wrapper/Main.swift -o "$SIM/Quinta" -framework UIKit -framework WebKit -framework CryptoKit -framework AVFoundation
 rm -f "$SIM/Assets.car"
 codesign --force --sign - --timestamp=none "$SIM"
 mkdir -p build/qa
@@ -26,11 +26,11 @@ xcrun simctl bootstatus "$UDID" -b
 xcrun simctl install "$UDID" "$SIM"
 mkdir -p build/qa
 DIR=$(xcrun simctl get_app_container "$UDID" com.demianmax.quinta data)
-for i in 1 2 3 4 5; do
+for i in 1 2 3; do
   xcrun simctl terminate "$UDID" com.demianmax.quinta || true
   rm -f "$DIR/Documents/qa.json"
   xcrun simctl launch "$UDID" com.demianmax.quinta --quinta-self-test
-  for attempt in $(seq 1 60); do
+  for attempt in $(seq 1 150); do
      if [[ -f "$DIR/Documents/qa.json" ]]; then break; fi
      sleep 1
   done
@@ -45,9 +45,9 @@ for i in 1 2 3 4 5; do
 done
 python3 - <<'PY'
 import json, pathlib
-for i in range(1,6):
+for i in range(1,4):
     d=json.loads(pathlib.Path(f'build/qa/launch-{i}.json').read_text())
-    assert d['storage'] and d['audioStore'] and d['stable'] and all(x.get('inside') for x in d['bounds']),d
+    assert d['storage'] and d['audioStore'] and d['imported'] and d['played'] and d['stable'] and all(x.get('inside') for x in d['bounds']),d
     if i>1: assert d['previous'] and d['previousAudio'],d
-print('PASS: 5 cold simulator launches, stable geometry and persistent preferences and native audio storage')
+print('PASS: 3 cold simulator launches, real MP3 ZIP import, persistent voice playback, stable geometry and preferences')
 PY

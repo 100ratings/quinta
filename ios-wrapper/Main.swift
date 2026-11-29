@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import CryptoKit
+import AVFoundation
 
 private let github = "https://api.github.com/repos/100ratings/quinta/"
 private let raw = "https://raw.githubusercontent.com/100ratings/quinta/"
@@ -63,8 +64,7 @@ private func nativeCSS(_ input:String)->String {
 private func nativeAudioJS(_ input:String)throws->String {
     var s=try uniqueReplace(input,"const db=await openDatabase();\n      try {", """
     if(window.__quintaAudio){
-          const entries=await window.__quintaAudio.load();
-          useClips(entries);initialized=true;return urls.size;
+          initialized=true;return window.__quintaAudio.count();
         }
         const db=await openDatabase();
         try {
@@ -73,7 +73,7 @@ private func nativeAudioJS(_ input:String)throws->String {
     const clips=unzipMp3(buffer);
         if(window.__quintaAudio){
           await window.__quintaAudio.save(clips);
-          useClips(clips);initialized=true;return clips.length;
+          initialized=true;return clips.length;
         }
     """)
     s=try uniqueReplace(s,"async function clear() {\n    const db=await openDatabase();", """
@@ -84,6 +84,21 @@ private func nativeAudioJS(_ input:String)throws->String {
         }
         const db=await openDatabase();
     """)
+    s=try uniqueReplace(s,"function play(name,onDone) {", """
+    function play(name,onDone) {
+        if(window.__quintaAudio)return window.__quintaAudio.play(name,onDone);
+    """)
+    s=try uniqueReplace(s,"function stop() {", """
+    function stop() {
+        if(window.__quintaAudio)window.__quintaAudio.stop();
+    """)
+    s=try uniqueReplace(s,"function unlock() {", """
+    function unlock() {
+        if(window.__quintaAudio)return true;
+    """)
+    s=try uniqueReplace(s,"if(initialized)return urls.size;", "if(initialized)return window.__quintaAudio?window.__quintaAudio.count():urls.size;")
+    s=try uniqueReplace(s,"count:()=>urls.size,", "count:()=>window.__quintaAudio?window.__quintaAudio.count():urls.size,")
+    s=try uniqueReplace(s,"readyCount:()=>decoded.size,", "readyCount:()=>window.__quintaAudio?window.__quintaAudio.count():decoded.size,")
     return s
 }
 private func validateRelease(_ root:URL,version:String)throws {
@@ -231,9 +246,14 @@ private final class AudioStore {
     }
     private func safe(_ name:String)->Bool{name.range(of:"^(?:[1-9][0-9]?|100|errou|mensagem_100_acertos)\\.mp3$",options:.regularExpression) != nil}
     func list()->[String]{((try? fm.contentsOfDirectory(atPath:current.path)) ?? []).filter(safe).sorted()}
-    func read(_ name:String)throws->String{
+    func url(_ name:String)throws->URL{
         guard safe(name) else{throw AppError.invalid}
-        let d=try Data(contentsOf:current.appendingPathComponent(name))
+        let u=current.appendingPathComponent(name)
+        guard fm.fileExists(atPath:u.path) else{throw AppError.invalid}
+        return u
+    }
+    func read(_ name:String)throws->String{
+        let d=try Data(contentsOf:url(name))
         guard d.count<=1024*1024 else{throw AppError.invalid}
         return d.base64EncodedString()
     }
@@ -263,9 +283,72 @@ private final class AudioStore {
     func abort(){try? fm.removeItem(at:stage);expected=[];received=[];total=0}
     func clear(){abort();try? fm.removeItem(at:current);try? fm.removeItem(at:previous)}
 }
+private final class NativeVoicePlayer:NSObject,AVAudioPlayerDelegate {
+    private var player:AVAudioPlayer?
+    private var timer:Timer?
+    private var completion:((Bool)->Void)?
+    private var trims:[String:(TimeInterval,TimeInterval)]=[:]
+    func reset(){stop();trims.removeAll()}
+    func stop(){finish(false)}
+    private func finish(_ completed:Bool){
+        timer?.invalidate();timer=nil
+        let old=player;player=nil;old?.delegate=nil;old?.stop()
+        let reply=completion;completion=nil;reply?(completed)
+    }
+    // Same 10 ms RMS detector and lead/tail allowance as the web player.
+    private func bounds(_ url:URL,_ duration:TimeInterval)->(TimeInterval,TimeInterval) {
+        if let b=trims[url.path]{return b}
+        let full:(TimeInterval,TimeInterval)=(0,duration)
+        guard let file=try? AVAudioFile(forReading:url),file.length>0,
+              file.length<=AVAudioFramePosition(file.processingFormat.sampleRate*45),
+              let buffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(file.length)),
+              (try? file.read(into:buffer)) != nil,let channels=buffer.floatChannelData else{return full}
+        let count=Int(buffer.frameLength),sr=buffer.format.sampleRate
+        let window=max(1,Int((sr*0.01).rounded())),n=(count+window-1)/window
+        guard n>0 else{return full}
+        let ch=min(2,Int(buffer.format.channelCount));guard ch>0 else{return full}
+        var levels=[Double](repeating:0,count:n)
+        for c in 0..<ch{
+            for i in 0..<n{
+                let first=i*window,last=min(count,first+window)
+                var energy=0.0
+                for j in first..<last {let x=Double(channels[c][j]);energy+=x*x}
+                if last>first{levels[i]+=energy/Double(last-first)/Double(ch)}
+            }
+        }
+        levels=levels.map{sqrt($0)}
+        guard let peak=levels.max(),peak>=0.003 else{return full}
+        let threshold=max(0.0015,peak*0.02)
+        guard let first=levels.firstIndex(where:{$0>=threshold}),let last=levels.lastIndex(where:{$0>=threshold}) else{return full}
+        let offset=max(0,Double(first*window)/sr-0.03),end=min(duration,Double((last+1)*window)/sr+0.08)
+        guard end-offset>=0.07 else{return full}
+        let result=(offset,end-offset);trims[url.path]=result;return result
+    }
+    func play(_ url:URL,completion:@escaping(Bool)->Void){
+        stop()
+        do{
+            let session=AVAudioSession.sharedInstance()
+            try session.setCategory(.playback,mode:.default,options:[.mixWithOthers])
+            try session.setActive(true)
+            let p=try AVAudioPlayer(contentsOf:url)
+            let trim=bounds(url,p.duration)
+            p.delegate=self;p.currentTime=trim.0;p.prepareToPlay()
+            self.player=p;self.completion=completion
+            guard p.play() else{finish(false);return}
+            if trim.1>0 && trim.1<p.duration-trim.0-0.01 {
+                timer=Timer.scheduledTimer(withTimeInterval:trim.1,repeats:false){[weak self,weak p] _ in
+                    guard let self=self,self.player===p else{return};self.finish(true)
+                }
+            }
+        }catch{finish(false);completion(false)}
+    }
+    func audioPlayerDidFinishPlaying(_ player:AVAudioPlayer,successfully flag:Bool){if self.player===player{finish(flag)}}
+    func audioPlayerDecodeErrorDidOccur(_ player:AVAudioPlayer,error:Error?){if self.player===player{finish(false)}}
+}
 private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegate,WKScriptMessageHandlerWithReply {
     private let store=ReleaseStore()
     private let audio=AudioStore()
+    private let voicePlayer=NativeVoicePlayer()
     private var localRoot:URL?
     private let errorLabel=UILabel()
     private let retryButton=UIButton(type:.system)
@@ -330,6 +413,7 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
     }
     private func load(){
         loadToken+=1;let token=loadToken
+        voicePlayer.stop()
         ready=false;loading=true;cover.isHidden=false;web.isUserInteractionEnabled=false
         errorLabel.isHidden=true;retryButton.isHidden=true
         do{
@@ -338,23 +422,15 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
             let saved=UserDefaults.standard.dictionary(forKey:preferenceKey) ?? [:]
             let data=try JSONSerialization.data(withJSONObject:saved)
             let savedJSON=string(data) ?? "{}"
+            let audioJSON=string(try JSONSerialization.data(withJSONObject:audio.list())) ?? "[]"
             let bridge=try String(contentsOf:Bundle.main.resourceURL!.appendingPathComponent("NativeBridge.js"),encoding:.utf8)
             let c=web.configuration.userContentController
             c.removeAllUserScripts()
-            c.addUserScript(WKUserScript(source:"window.__quintaSaved = "+savedJSON+";\n"+bridge,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+            c.addUserScript(WKUserScript(source:"window.__quintaSaved = "+savedJSON+";window.__quintaAudioNames = "+audioJSON+";\n"+bridge,injectionTime:.atDocumentStart,forMainFrameOnly:true))
             web.loadFileURL(root.appendingPathComponent("index.html"),allowingReadAccessTo:root)
-            // Start the watchdog at the navigation request, not at didFinish.
-            DispatchQueue.main.asyncAfter(deadline:.now()+1.2){[weak self] in
-                guard let self=self,self.loadToken==token,self.loading,!self.ready else{return}
-                self.web.evaluateJavaScript("Boolean(document.readyState !== 'loading' && document.getElementById('number') && document.getElementById('settingsBtn'))"){[weak self] result,error in
-                    guard let self=self,self.loadToken==token,!self.ready else{return}
-                    if error==nil,(result as? Bool)==true{self.reveal()}
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline:.now()+4){[weak self] in
-                guard let self=self,self.loadToken==token,self.loading,!self.ready else{return}
-                self.fallback()
-            }
+            // A cold WebKit process, especially on a loaded/older iPhone, may
+            // need more than four seconds. Keep probing rather than masking valid content.
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in self?.probeReady(token:token,remaining:45)}
         }catch{fallback()}
     }
     private func showFailure(){
@@ -365,19 +441,35 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         if attempts==0,store.rollbackToPrevious(){attempts+=1;load()}
         else{showFailure()}
     }
-    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
-        if !ready{
-            // JS measures its own critical controls and confirms the native safe areas.
-            web.evaluateJavaScript("window.__quintaBegin && window.__quintaBegin()",completionHandler:nil)
-            let token=loadToken
-            DispatchQueue.main.asyncAfter(deadline:.now()+1.2){[weak self] in
-                guard let self=self,!self.ready,self.loading,self.loadToken==token else{return}
-                self.web.evaluateJavaScript("Boolean(document.getElementById('number') && document.getElementById('settingsBtn'))"){result,error in
-                    guard self.loadToken==token,self.loading,!self.ready else{return}
-                    if error==nil,(result as? Bool)==true{self.reveal()}else{self.fallback()}
-                }
+    private func probeReady(token:Int,remaining:Int){
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.4){[weak self] in
+            guard let self=self,self.loadToken==token,self.loading,!self.ready else{return}
+            self.web.evaluateJavaScript("Boolean(document.readyState !== 'loading' && document.getElementById('number')?.getBoundingClientRect().width > 0 && document.getElementById('settingsBtn'))"){[weak self] result,error in
+                guard let self=self,self.loadToken==token,self.loading,!self.ready else{return}
+                if error==nil,(result as? Bool)==true {self.revealAfterInsets(token:token)}
+                else if remaining>0{self.probeReady(token:token,remaining:remaining-1)}
+                else{self.fallback()}
             }
         }
+    }
+    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
+        guard !ready else{return}
+        web.evaluateJavaScript("window.__quintaBegin && window.__quintaBegin()",completionHandler:nil)
+        let token=loadToken
+        web.evaluateJavaScript("Boolean(document.getElementById('number')?.getBoundingClientRect().width > 0 && document.getElementById('settingsBtn'))"){[weak self] result,error in
+            guard let self=self,self.loadToken==token,!self.ready else{return}
+            if error==nil,(result as? Bool)==true {self.revealAfterInsets(token:token)}
+        }
+    }
+    private func revealAfterInsets(token:Int){
+        let i=layout()
+        if let d=try? JSONSerialization.data(withJSONObject:i),let js=string(d){
+            web.evaluateJavaScript("window.__quintaInsets && window.__quintaInsets(\(js))"){[weak self] _,_ in
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.10){
+                    guard let self=self,self.loadToken==token,!self.ready else{return};self.reveal()
+                }
+            }
+        }else{reveal()}
     }
     func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){if loading,(error as NSError).code != NSURLErrorCancelled{fallback()}}
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){if loading,(error as NSError).code != NSURLErrorCancelled{fallback()}}
@@ -425,6 +517,13 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
             else{replyHandler(nil,"Invalid value");return}
             UserDefaults.standard.set(saved,forKey:preferenceKey);replyHandler([:],nil)
         case "audioList":replyHandler(["names":audio.list()],nil)
+        case "audioPlay":
+            do{
+                guard let name=p["name"] as? String else{throw AppError.invalid}
+                let url=try audio.url(name)
+                voicePlayer.play(url){ok in replyHandler(["completed":ok],nil)}
+            }catch{replyHandler(["completed":false],nil)}
+        case "audioStop":voicePlayer.stop();replyHandler([:],nil)
         case "audioRead":
             do{guard let name=p["name"] as? String else{throw AppError.invalid};replyHandler(["data":try audio.read(name)],nil)}catch{replyHandler(nil,"Audio unavailable")}
         case "audioBegin":
@@ -432,9 +531,9 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
         case "audioPut":
             do{guard let name=p["name"] as? String,let data=p["data"] as? String else{throw AppError.invalid};try audio.put(name,data);replyHandler([:],nil)}catch{replyHandler(nil,"Audio write failed")}
         case "audioCommit":
-            do{try audio.commit();replyHandler([:],nil)}catch{replyHandler(nil,"Audio import incomplete")}
+            do{voicePlayer.reset();try audio.commit();replyHandler(["names":audio.list()],nil)}catch{replyHandler(nil,"Audio import incomplete")}
         case "audioAbort":audio.abort();replyHandler([:],nil)
-        case "audioClear":audio.clear();replyHandler([:],nil)
+        case "audioClear":voicePlayer.reset();audio.clear();replyHandler([:],nil)
         case "version":
             Task{do{let v=try await store.remoteVersion();replyHandler(["version":v],nil)}catch{replyHandler(nil,"Offline")}}
         case "stage":
@@ -466,24 +565,40 @@ private final class Controller:UIViewController,WKNavigationDelegate,WKUIDelegat
             const version=document.querySelector('#versionText')?.textContent;
             const elems=['number','leftBtn','rightBtn','settingsBtn','nextBtn'];
             const bounds=elems.map(id=>{const e=document.getElementById(id);if(!e)return {id,missing:true};let r=e.getBoundingClientRect();return {id,x:r.x,y:r.y,w:r.width,h:r.height,inside:r.left>=-1&&r.right<=innerWidth+1};});
-            let storage=false,previous=false,audioStore=false,previousAudio=false,stable=false;
-            try {const old=localStorage.getItem('quinta2_last_number_v1');previous=!!window.__quintaSaved?.quinta2_last_number_v1;localStorage.setItem('quinta2_last_number_v1',old||'33');storage=!!localStorage.getItem('quinta2_last_number_v1');}catch(e){}
+            let storage=false,previous=false,audioStore=false,previousAudio=false,stable=false,played=false,imported=false,audioError="";
+            try {
+              const old=localStorage.getItem('quinta2_last_number_v1');previous=!!window.__quintaSaved?.quinta2_last_number_v1;
+              localStorage.setItem('quinta2_last_number_v1',old||'33');storage=!!localStorage.getItem('quinta2_last_number_v1');
+            }catch(e){}
             try {
                const ask=(op,extra={})=>window.webkit.messageHandlers.quinta.postMessage({op,...extra});
                const list=await ask('audioList');previousAudio=list.names.length===100;
+               const initialCount=window.QuintaAudioPack.count();
                if(!previousAudio){
-                  const names=Array.from({length:100},(_,i)=>(i+1)+'.mp3');
-                  await ask('audioBegin',{names});
-                  for(const name of names)await ask('audioPut',{name,data:'SUQz'});
-                  await ask('audioCommit');
-               }
-               audioStore=(await ask('audioList')).names.length===100 && (await ask('audioRead',{name:'33.mp3'})).data==='SUQz';
-            }catch(e){}
+                  const bytes=Uint8Array.from(atob(clip),c=>c.charCodeAt(0)),enc=new TextEncoder();
+                  const chunks=[],headers=[];let offset=0;
+                  const buf=n=>new Uint8Array(n),v=b=>new DataView(b.buffer);
+                  let crc=0xffffffff;for(const x of bytes){crc^=x;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+                  crc=(crc^0xffffffff)>>>0;
+                  for(let i=1;i<=100;i++){
+                     const name=enc.encode(i+'.mp3'),l=buf(30+name.length),h=buf(46+name.length);
+                     v(l).setUint32(0,0x04034b50,true);v(l).setUint16(4,20,true);v(l).setUint32(14,crc,true);v(l).setUint32(18,bytes.length,true);v(l).setUint32(22,bytes.length,true);v(l).setUint16(26,name.length,true);l.set(name,30);
+                     v(h).setUint32(0,0x02014b50,true);v(h).setUint16(4,20,true);v(h).setUint16(6,20,true);v(h).setUint32(16,crc,true);v(h).setUint32(20,bytes.length,true);v(h).setUint32(24,bytes.length,true);v(h).setUint16(28,name.length,true);v(h).setUint32(42,offset,true);h.set(name,46);
+                     chunks.push(l,bytes);headers.push(h);offset+=l.length+bytes.length;
+                  }
+                  const end=buf(22);v(end).setUint32(0,0x06054b50,true);v(end).setUint16(8,100,true);v(end).setUint16(10,100,true);v(end).setUint32(12,headers.reduce((n,h)=>n+h.length,0),true);v(end).setUint32(16,offset,true);
+                  imported=(await window.QuintaAudioPack.importZip(new Blob([...chunks,...headers,end],{type:"application/zip"})))===100;
+               }else{imported=initialCount===100;}
+               audioStore=(await ask('audioList')).names.length===100 && (await ask('audioRead',{name:'33.mp3'})).data===clip && window.QuintaAudioPack.count()===100 && (await window.QuintaAudioPack.init())===100;
+               played=await new Promise(resolve=>{
+                 const t=setTimeout(()=>resolve(false),10000);if(!window.QuintaAudioPack.play('33.mp3',ok=>{clearTimeout(t);resolve(ok===true);})) {clearTimeout(t);resolve(false);}
+               });
+            }catch(e){audioError=String(e);}
             const rect=()=>elems.map(id=>{let r=document.getElementById(id)?.getBoundingClientRect();return r?[r.x,r.y,r.width,r.height]:[]});
             let one=rect();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let two=rect();
             stable=one.every((a,i)=>a.every((v,j)=>Math.abs(v-two[i][j])<.5));
-            return {version,bounds,storage,previous,audioStore,previousAudio,stable,width:innerWidth,height:innerHeight,number:document.querySelector('#number')?.textContent};
-            """,arguments:[:],in:nil,in:.page){result in
+            return {version,bounds,storage,previous,audioStore,previousAudio,imported,played,audioError,stable,width:innerWidth,height:innerHeight,number:document.querySelector('#number')?.textContent};
+            """,arguments:["clip":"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A0gBwAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80DEZQAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsSjAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"],in:nil,in:.page){result in
             let report:[String:Any]
             switch result{case .success(let obj):report=(obj as? [String:Any]) ?? ["error":"invalid result"];case .failure(let e):report=["error":e.localizedDescription]}
             if let d=try? JSONSerialization.data(withJSONObject:report,options:.prettyPrinted),let dir=fm.urls(for:.documentDirectory,in:.userDomainMask).first{try? d.write(to:dir.appendingPathComponent("qa.json"),options:.atomic)}

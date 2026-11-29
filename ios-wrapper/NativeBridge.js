@@ -100,18 +100,29 @@ async function pool(items,action){
  await Promise.all(Array.from({length:Math.min(6,queue.length)},worker));
  return result;
 }
-let audioBusy=false;
+let audioBusy=false, voiceToken=0;
+let audioNames=new Set(Array.isArray(window.__quintaAudioNames)?window.__quintaAudioNames:[]);
 window.__quintaAudio={
- async load(){const {names}=await ask("audioList");return pool(names,async name=>{const {data}=await ask("audioRead",{name});return {name,blob:new Blob([decode(data)],{type:"audio/mpeg"})};});},
+ count(){return audioNames.size;},
+ has(name){return audioNames.has(name);},
+ play(name,onDone){
+  if(!audioNames.has(name))return false;
+  const token=++voiceToken;
+  ask("audioPlay",{name}).then(result=>{
+   if(token===voiceToken&&typeof onDone==="function")onDone(result.completed===true);
+  }).catch(()=>{if(token===voiceToken&&typeof onDone==="function")onDone(false);});
+  return true;
+ },
+ stop(){voiceToken++;ask("audioStop").catch(()=>{});},
+ async load(){const {names}=await ask("audioList");audioNames=new Set(names);return [];},
  async save(clips){
   if(audioBusy)throw Error("Audio import busy");audioBusy=true;
   try{
    await ask("audioBegin",{names:clips.map(c=>c.name)});
-   // Serial writes avoid a partial import and native message ordering races.
    for(const clip of clips)await ask("audioPut",{name:clip.name,data:await encode(clip.blob)});
-   await ask("audioCommit");
+   const result=await ask("audioCommit");audioNames=new Set(result.names||clips.map(c=>c.name));
   }catch(e){await ask("audioAbort").catch(()=>{});throw e;}finally{audioBusy=false;}
  },
- async clear(){if(audioBusy)throw Error("Audio import busy");await ask("audioClear");}
+ async clear(){if(audioBusy)throw Error("Audio import busy");this.stop();await ask("audioClear");audioNames.clear();}
 };
 })();
